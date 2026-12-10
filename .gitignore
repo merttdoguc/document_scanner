@@ -1,0 +1,16 @@
+# Scan outputs (keep output/.gitkeep)
+output/*
+!output/.gitkeep
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
