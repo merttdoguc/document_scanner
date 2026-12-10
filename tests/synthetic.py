@@ -207,3 +207,90 @@ def create_low_contrast_wavy_document(
     scene = np.where(mask[:, :, None] > 0, warped_doc, scene)
 
     return scene, ground_truth_corners
+
+
+def create_wooden_desk_blank_image(
+    canvas_width: int = 750,
+    canvas_height: int = 1000,
+) -> np.ndarray:
+    """Create a warm wooden-desk textured background with high HSV saturation and no paper."""
+    rng = np.random.default_rng(99)
+    # Warm wood tone in BGR: ~(65, 115, 165) -> high saturation in HSV
+    y_grad = np.linspace(-8.0, 8.0, canvas_height, dtype=np.float32)[:, None]
+    x_grad = np.linspace(-6.0, 6.0, canvas_width, dtype=np.float32)[None, :]
+    grain = (3.0 * np.sin(0.06 * x_grad + 0.02 * y_grad) + x_grad + 0.5 * y_grad).astype(np.int16)
+    noise = rng.integers(-4, 5, size=(canvas_height, canvas_width, 1), dtype=np.int16)
+
+    base = np.zeros((canvas_height, canvas_width, 3), dtype=np.int16)
+    base[:, :, 0] = 65 + grain + noise[:, :, 0]
+    base[:, :, 1] = 115 + grain + noise[:, :, 0]
+    base[:, :, 2] = 165 + grain + noise[:, :, 0]
+    return np.clip(base, 0, 255).astype(np.uint8)
+
+
+def create_wooden_desk_cutoff_exam_document(
+    canvas_width: int = 750,
+    canvas_height: int = 1000,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generate a wooden-desk scene with a white exam sheet cut off at the bottom edge.
+
+    The sheet includes a strong inner header table (~15% area) and question rows so that
+    a naive detector could falsely lock onto the inner table instead of the full page.
+    """
+    scene = create_wooden_desk_blank_image(canvas_width, canvas_height)
+
+    doc_w, doc_h = 600, 900
+    doc = np.full((doc_h, doc_w, 3), 242, dtype=np.uint8)
+
+    # Prominent inner header table (~15% of scene area)
+    cv2.rectangle(doc, (40, 45), (doc_w - 40, 235), (25, 25, 25), 3)
+    cv2.line(doc, (40, 110), (doc_w - 40, 110), (25, 25, 25), 2)
+    cv2.line(doc, (300, 45), (300, 235), (25, 25, 25), 2)
+    cv2.putText(doc, "EXAM HEADER", (60, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (20, 20, 20), 2)
+    cv2.putText(doc, "SCORE: 100", (325, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (20, 20, 20), 2)
+
+    for idx in range(7):
+        y = 300 + idx * 80
+        cv2.putText(
+            doc,
+            f"Q{idx + 1}. Solve the following problem",
+            (45, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (30, 30, 30),
+            2,
+        )
+
+    # Bottom edge is flush with canvas bottom (y = canvas_height - 1)
+    ground_truth_corners = np.array(
+        [
+            [65.0, 55.0],
+            [685.0, 45.0],
+            [float(canvas_width - 30), float(canvas_height - 1)],
+            [35.0, float(canvas_height - 1)],
+        ],
+        dtype=np.float32,
+    )
+    src_corners = np.array(
+        [
+            [0.0, 0.0],
+            [float(doc_w - 1), 0.0],
+            [float(doc_w - 1), float(doc_h - 1)],
+            [0.0, float(doc_h - 1)],
+        ],
+        dtype=np.float32,
+    )
+    matrix = cv2.getPerspectiveTransform(src_corners, ground_truth_corners)
+    warped = cv2.warpPerspective(doc, matrix, (canvas_width, canvas_height))
+
+    mask = np.zeros((canvas_height, canvas_width), dtype=np.uint8)
+    cv2.fillConvexPoly(mask, np.round(ground_truth_corners).astype(np.int32), 255)
+    scene = np.where(mask[:, :, None] > 0, warped, scene)
+    return scene, ground_truth_corners
+
+
+def create_circle_image(width: int = 800, height: int = 1000) -> np.ndarray:
+    """Create a dark image containing a large white circle (not a 4-corner document)."""
+    img = np.full((height, width, 3), 28, dtype=np.uint8)
+    cv2.circle(img, (width // 2, height // 2), 240, (245, 245, 245), -1)
+    return img

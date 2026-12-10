@@ -7,14 +7,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 import scanner
 from tests.synthetic import (
     create_blank_dark_image,
+    create_circle_image,
     create_low_contrast_wavy_document,
     create_small_quad_image,
     create_synthetic_document,
+    create_wooden_desk_blank_image,
+    create_wooden_desk_cutoff_exam_document,
 )
 
 
@@ -228,10 +232,115 @@ class TestDocumentDetectionAndPipeline(unittest.TestCase):
 
         image = scanner.read_image(sample_path)
         result = scanner.scan_document(image, mode="both", debug=True)
+        self.assertEqual(result.strategy, "canny_edge")
+        self.assertGreater(result.score, 0.8)
         self.assertEqual(result.corners_original.shape, (4, 2))
         self.assertIsNotNone(result.warped_bw)
         self.assertGreater(result.warped_color.shape[0], 100)
         self.assertGreater(result.warped_color.shape[1], 100)
+
+    def test_real_exam_sample_if_present(self) -> None:
+        sample_path = Path(__file__).resolve().parent.parent / "samples" / "example_photo.jpeg"
+        if not sample_path.is_file():
+            self.skipTest("Personal sample samples/example_photo.jpeg is not present")
+
+        image = scanner.read_image(sample_path)
+        result = scanner.scan_document(image, mode="both", debug=True)
+        self.assertEqual(result.strategy, "hsv_saturation")
+        self.assertGreater(result.score, 0.8)
+        self.assertEqual(result.corners_original.shape, (4, 2))
+        self.assertIsNotNone(result.warped_bw)
+        self.assertGreater(result.warped_color.shape[0], 500)
+        self.assertGreater(result.warped_color.shape[1], 400)
+
+
+class TestMultiStrategyAndScoring(unittest.TestCase):
+    """Tests for multi-strategy candidate generation, quality scoring, and negatives."""
+
+    def test_wooden_desk_cutoff_exam_picks_full_page_over_inner_table(self) -> None:
+        image, gt_corners = create_wooden_desk_cutoff_exam_document()
+        result = scanner.scan_document(image, mode="both", debug=True)
+
+        self.assertEqual(result.strategy, "hsv_saturation")
+        distances = np.linalg.norm(result.corners_original - gt_corners, axis=1)
+        max_err = float(np.max(distances))
+        self.assertLess(
+            max_err,
+            15.0,
+            f"Cutoff exam corner error {max_err:.2f} px exceeds 15 px: {distances}",
+        )
+
+        h, w = image.shape[:2]
+        detected_area = cv2.contourArea(result.corners_original.reshape(4, 1, 2))
+        self.assertGreater(detected_area / float(h * w), 0.60)
+
+    def test_score_quadrilateral_rejects_concave_and_extreme_angles(self) -> None:
+        shape = (500, 400)
+
+        # Concave quad (BR pushed inward past the TL-TR-BL diagonal)
+        concave = np.array(
+            [[50.0, 50.0], [350.0, 50.0], [100.0, 100.0], [50.0, 450.0]],
+            dtype=np.float32,
+        )
+        self.assertLess(scanner._score_quadrilateral(concave, shape), 0.0)
+
+        # Extreme acute/obtuse parallelogram (<48 deg / >132 deg)
+        skewed = np.array(
+            [[40.0, 100.0], [220.0, 100.0], [360.0, 380.0], [180.0, 380.0]],
+            dtype=np.float32,
+        )
+        # Verify angle is indeed extreme or score is negative
+        extreme = np.array(
+            [[20.0, 100.0], [140.0, 100.0], [380.0, 300.0], [260.0, 300.0]],
+            dtype=np.float32,
+        )
+        self.assertLess(scanner._score_quadrilateral(extreme, shape), 0.0)
+        _ = skewed  # keep reference clear
+
+    def test_score_prefers_cutoff_full_page_over_inner_table_and_rejects_full_frame(self) -> None:
+        shape = (500, 400)
+
+        # 15% inner table
+        inner_table = np.array(
+            [[100.0, 80.0], [300.0, 80.0], [300.0, 230.0], [100.0, 230.0]],
+            dtype=np.float32,
+        )
+        # ~75% full page with bottom edge flush at y=499 (1 flush edge)
+        cutoff_page = np.array(
+            [[35.0, 40.0], [365.0, 42.0], [375.0, 499.0], [25.0, 499.0]],
+            dtype=np.float32,
+        )
+        # 4 flush edges (entire image frame)
+        full_frame = np.array(
+            [[1.0, 1.0], [398.0, 1.0], [398.0, 498.0], [1.0, 498.0]],
+            dtype=np.float32,
+        )
+
+        inner_score = scanner._score_quadrilateral(inner_table, shape)
+        cutoff_score = scanner._score_quadrilateral(cutoff_page, shape)
+        frame_score = scanner._score_quadrilateral(full_frame, shape)
+
+        self.assertGreater(inner_score, 0.0)
+        self.assertGreater(cutoff_score, 0.75)
+        self.assertGreater(cutoff_score, inner_score)
+        self.assertLess(frame_score, 0.0)
+
+    def test_adaptive_fallback_and_negative_scenes_raise_document_not_found(self) -> None:
+        doc_img, _ = create_synthetic_document(add_shadow=False)
+        resized, _ = scanner.resize_for_detection(doc_img)
+        gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+        fallback_candidates = scanner._generate_adaptive_fallback_candidates(gray)
+        self.assertTrue(fallback_candidates)
+        self.assertTrue(all(c.strategy == "adaptive_fallback" for c in fallback_candidates))
+        self.assertGreater(max(c.score for c in fallback_candidates), 0.5)
+
+        for neg_img in (
+            create_wooden_desk_blank_image(),
+            create_circle_image(),
+            create_blank_dark_image(),
+        ):
+            with self.assertRaises(scanner.DocumentNotFoundError):
+                scanner.scan_document(neg_img)
 
 
 if __name__ == "__main__":
