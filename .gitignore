@@ -1,6 +1,7 @@
-# Scan outputs (keep output/.gitkeep)
+# Scan outputs (keep output/.gitkeep and committed real_* showcase outputs)
 output/*
 !output/.gitkeep
+!output/real_*_scanned_*.png
 
 # Python caches
 __pycache__/
