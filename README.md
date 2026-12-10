@@ -1,147 +1,147 @@
-# Belge Tarayıcı (Python + OpenCV)
+# Document Scanner (Python + OpenCV)
 
-Python ve OpenCV kullanılarak geliştirilmiş, fotoğraflardaki belgeleri otomatik olarak tespit eden, perspektifini kuş bakışı düzleştiren ve gölgeleri temizleyerek taranmış siyah-beyaz / renkli çıktı üreten modüler bir komut satırı uygulamasıdır.
+A clean, modular command-line document scanner built with Python and OpenCV. It automatically detects documents in real-world photos, corrects perspective to a top-down bird's-eye view, and produces crisp, shadow-resistant black-and-white and color scans.
 
-## Öne Çıkan Özellikler
+## Key Features
 
-- **Çok Stratejili Belge Tespiti & Kalite Puanlama:** Tek bir yönteme bağlı kalmak yerine 3 farklı strateji (Kenar Tespiti, HSV Doygunluk Maskesi ve Adaptif Eşikleme Yedeği) ile aday dörtgenler üretir ve geometrik kalite puanına göre en doğru belgeyi otomatik seçer.
-- **Kuş Bakışı Perspektif Düzeltme:** Tespit edilen 4 köşeyi `[Sol-Üst, Sağ-Üst, Sağ-Alt, Sol-Alt]` sırasına dizip orijinal çözünürlükte `warpPerspective` ile düzleştirir.
-- **Gölgeye Dayanıklı Netleştirme:** `adaptiveThreshold` (`ADAPTIVE_THRESH_GAUSSIAN_C`) kullanarak eğimli ışık ve gölgeler altında bile okunaklı, taranmış siyah-beyaz çıktı üretir.
-- **Windows Türkçe Karakter Desteği:** `cv2.imread` / `cv2.imwrite` yerine `np.fromfile` + `cv2.imdecode` ve `cv2.imencode` + `.tofile()` kullanarak `Masaüstü` gibi Türkçe karakter içeren yollarda sorunsuz çalışır.
-- **Tek Dosya ve Toplu Klasör Tarama:** Komut satırından tek bir fotoğrafı veya bir klasördeki tüm görselleri tek seferde işleyebilir.
-- **Debug Modu:** `--debug` bayrağıyla gri tonlama, kenar/maske haritası ve tespit edilen 4 köşe çizimlerini `output/debug/` altına kaydeder (belge bulunamadığında bile teşhis için gri ve kenar görsellerini kaydeder).
+- **Multi-Strategy Detection & Quality Scoring:** Instead of relying on a single edge detector, the scanner generates quadrilateral candidates across 3 complementary strategies (Standard/Multi-Threshold Canny Edges, HSV Saturation Masking, and Adaptive Threshold Fallback) and automatically picks the highest-scoring document.
+- **Top-Down Perspective Correction:** Orders the 4 detected corners as `[TL, TR, BR, BL]`, scales them back to the original image resolution, and applies `warpPerspective` for a sharp, distortion-free output.
+- **Shadow-Resistant Binarization:** Uses `cv2.adaptiveThreshold` (`ADAPTIVE_THRESH_GAUSSIAN_C`) to remove uneven lighting and shadows for clean, scan-like black-and-white results.
+- **Unicode-Safe File I/O (Windows Friendly):** Uses `np.fromfile` + `cv2.imdecode` and `cv2.imencode` + `.tofile()` instead of `cv2.imread` / `cv2.imwrite`, ensuring non-ASCII paths (e.g., Turkish/international folder names) work without issues.
+- **Single-File & Batch Directory CLI:** Scan one photo or an entire folder of images in a single command.
+- **Debug Mode:** Passing `--debug` saves intermediate processing stages (grayscale, edge/mask map, and detected 4-corner overlay) to `<output>/debug/`—including grayscale and edge maps even when no document is detected, making troubleshooting easy.
 
 ---
 
-## Proje Yapısı
+## Project Structure
 
 ```text
 document_scanner/
-├── scanner.py         # Çekirdek görüntü işleme hattı, 3 strateji, kalite puanlama ve Unicode-güvenli I/O
-├── main.py            # argparse tabanlı komut satırı (CLI) giriş noktası
-├── requirements.txt   # Bağımlılıklar (opencv-python, numpy)
-├── samples/           # Örnek girdi fotoğrafları
-├── output/            # Taranmış çıktılar ve --debug ara görselleri
-└── tests/             # Sentetik belge üretici, birim testleri ve CLI testleri (27 test)
+├── scanner.py         # Core image processing pipeline, 3 strategies, quality scoring, Unicode-safe I/O
+├── main.py            # argparse-based CLI entry point (single file & batch directory scanning)
+├── requirements.txt   # Dependencies (opencv-python, numpy)
+├── samples/           # Real-world sample input photos
+├── output/            # Scanned outputs and --debug intermediate images
+└── tests/             # Synthetic document generators, unit tests, and end-to-end CLI tests (27 tests)
 ```
 
 ---
 
-## Sistem Nasıl Çalışır?
+## How It Works
 
 ```mermaid
 flowchart TD
-    A["1. Görüntü Okuma<br/>(Unicode-güvenli np.fromfile + imdecode)"] --> B["2. Ölçekleme<br/>(target_height=500, cv2.INTER_AREA, ratio saklama)"]
-    B --> C["3. Çok Stratejili Aday Üretimi"]
-    C --> S1["Strateji 1: Standart Kenar<br/>Gray + Blur/Bilateral + Canny + MORPH_CLOSE<br/>(+ düşük kontrast için CLAHE çok eşikli Canny)"]
-    C --> S2["Strateji 2: Renk/Doygunluk Maskesi<br/>HSV S-kanalı + Otsu + copyMakeBorder + convexHull"]
-    S1 --> P["4. Ortak Kalite Puanlama<br/>(Alan %20-%95, Dışbükeylik, 60°-120° Açı, Kenar Teması)"]
+    A["1. Image Loading<br/>(Unicode-safe np.fromfile + imdecode)"] --> B["2. Aspect-Preserving Resize<br/>(target_height=500, cv2.INTER_AREA, store ratio)"]
+    B --> C["3. Multi-Strategy Candidate Generation"]
+    C --> S1["Strategy 1: Standard Edges<br/>Gray + Blur/Bilateral + Canny + MORPH_CLOSE<br/>(+ CLAHE multi-threshold Canny for low-contrast)"]
+    C --> S2["Strategy 2: Color / Saturation Mask<br/>HSV S-channel + Otsu + copyMakeBorder + convexHull"]
+    S1 --> P["4. Shared Quality Scoring<br/>(Area 20%-95%, Convexity, 60°-120° Angles, Border Check)"]
     S2 --> P
-    P -- "Geçerli aday yoksa" --> S3["Strateji 3: Yedek<br/>Bilateral + Adaptive Threshold + minAreaRect"]
+    P -- "No valid candidates" --> S3["Strategy 3: Adaptive Fallback<br/>Bilateral + Adaptive Threshold + minAreaRect"]
     S3 --> P
-    P --> D["5. En Yüksek Puanlı 4 Köşe Seçimi<br/>[TL, TR, BR, BL] -> orijinal çözünürlüğe taşıma"]
-    D --> E["6. Perspektif Düzeltme<br/>(getPerspectiveTransform + warpPerspective)"]
-    E --> F["7. Çıktı Üretimi<br/>color (BGR) / bw (Adaptive Threshold) / both"]
+    P --> D["5. Best 4-Corner Selection<br/>Order [TL, TR, BR, BL] -> rescale by ratio"]
+    D --> E["6. Perspective Transform<br/>(getPerspectiveTransform + warpPerspective)"]
+    E --> F["7. Output Generation<br/>color (BGR) / bw (Adaptive Threshold) / both"]
 ```
 
-### 1. Ön İşleme ve Ölçekleme
-- Görüntü, yüksekliği `target_height` (varsayılan `500 px`) değerinden büyükse en-boy oranı korunarak `cv2.INTER_AREA` ile küçültülür ve `ratio = orijinal_yükseklik / yeni_yükseklik` saklanır. Zaten `<= 500 px` ise büyütme yapılmaz (`ratio = 1.0`).
-- Tüm köşe tespiti hız ve gürültü azaltma için bu ölçeklenmiş görüntüde yapılır; ardından bulunan 4 köşe `ratio` ile çarpılarak **orijinal yüksek çözünürlüklü görüntüden** kesilir.
+### 1. Preprocessing & Rescaling
+- If the image height exceeds `target_height` (default `500 px`), it is downscaled with `cv2.INTER_AREA` while preserving the aspect ratio, storing `ratio = original_height / resized_height`. Images already `<= 500 px` are never upscaled (`ratio = 1.0`).
+- Contour detection runs on the resized image for speed and noise stability; the winning 4 corners are then multiplied by `ratio` so the perspective crop is extracted from the **full-resolution original image**.
 
-### 2. Üçlü Aday Üretim Stratejisi
-- **Strateji 1 — Standart Kenar (`canny_edge`):** `BGR -> GRAY`, `GaussianBlur` (veya `--bilateral` ile `bilateralFilter`), `Canny` kenar tespiti ve kopuk kenarları birleştiren `MORPH_CLOSE` uygular. Koyu veya düz zeminlerde en keskin köşeleri verir. Düşük kontrastlı (ör. beyaz masa üzerinde beyaz fiş) fotoğraflar için CLAHE yerel kontrast güçlendirmeli çok eşikli Canny adayları da üretir.
-- **Strateji 2 — Renk/Doygunluk Maskesi (`hsv_saturation`):** Görüntüyü HSV uzayına çevirip doygunluk (`S`) kanalında Otsu eşiklemesi uygular. Ahşap/renkli masalarda masa desenini ve kağıt içindeki tabloları yok sayarak kağıdı tek parça yakalar. `copyMakeBorder` + `convexHull` sayesinde alt veya yan kenarı fotoğraf sınırına dayanan belgeleri de düzgün kapatır.
-- **Strateji 3 — Yedek (`adaptive_fallback`):** İlk iki strateji geçerli bir dörtgen bulamazsa son çare olarak `bilateralFilter` + `adaptiveThreshold` ve yüksek dikdörtgensellik korumalı `minAreaRect` ile aday üretir.
+### 2. Three Detection Strategies
+- **Strategy 1 — Standard & Low-Contrast Edges (`canny_edge`):** Converts `BGR -> GRAY`, applies `GaussianBlur` (or `bilateralFilter` with `--bilateral`), runs `Canny`, and closes gaps with `MORPH_CLOSE`. Excels on dark or clean backgrounds. Also runs CLAHE local contrast enhancement with multi-threshold Canny to catch faint edges on light desks (such as white receipts on white/gray surfaces).
+- **Strategy 2 — HSV Saturation Mask (`hsv_saturation`):** Uses the HSV saturation (`S`) channel with Otsu thresholding to separate low-saturation paper from colorful or textured surfaces (e.g., wooden desks). Applies `copyMakeBorder` and `convexHull` so documents with internal tables or edges touching the bottom frame are captured cleanly as one piece.
+- **Strategy 3 — Adaptive Fallback (`adaptive_fallback`):** Runs only if Strategies 1 and 2 find no valid candidate. Combines `bilateralFilter`, `adaptiveThreshold`, and rectangularity-checked `minAreaRect` as a last resort while avoiding false positives on blank backgrounds.
 
-### 3. Kalite Puanlama (Otomatik Seçim)
-Her adayın 4 köşesi ortak bir kalite fonksiyonuyla puanlanır ve en yüksek puanlı aday seçilir:
-- **Dışbükeylik (`cv2.isContourConvex`):** İçe bükük (kum saati benzeri) bozuk dörtgenler kesin olarak elenir.
-- **Alan Oranı:** Toplam görüntü alanının `%20–%95` aralığındaki belgeler yüksek puan alır (böylece belge içindeki küçük başlık tabloları veya kutucuklar otomatik olarak elenir).
-- **Köşe İç Açıları:** 4 iç açısı `60°–120°` aralığında olan perspektifli dikdörtgenler yüksek puan alır; `<48°` veya `>132°` sivri/bozuk şekiller reddedilir.
-- **Kenar Teması Dengesi:** Bir kenarı fotoğraf çerçevesine dayanan (altı kesik) belgeler tolere edilirken, `>= 3` kenarı dış çerçeveye yapışan yanlış taşmalar elenir.
+### 3. Quality Scoring (Automatic Selection)
+Every candidate quadrilateral is scored with shared geometric rules, and the highest-scoring candidate wins automatically:
+- **Convexity (`cv2.isContourConvex`):** Concave or self-intersecting (hourglass) shapes are rejected immediately.
+- **Area Ratio:** Documents covering `20%–95%` of the frame receive high scores, automatically filtering out small inner tables or header boxes.
+- **Corner Angles:** Interior angles in the `60°–120°` range score highest; overly acute (`<48°`) or obtuse (`>132°`) shapes are rejected.
+- **Frame-Border Balance:** Allows a single edge touching the frame (e.g., bottom-cropped pages) while penalizing and rejecting full-frame (`>= 3` flush edges) background leaks.
 
-### 4. Perspektif Düzeltme ve Siyah-Beyaz Netleştirme
-- Seçilen 4 köşe `x+y` (Sol-Üst, Sağ-Alt) ve `y-x` (Sağ-Üst, Sol-Alt) toplam/farklarıyla `[TL, TR, BR, BL]` sırasına dizilir.
-- Karşılıklı kenarların Öklid uzunluklarından hedef genişlik (`maxWidth`) ve yükseklik (`maxHeight`) hesaplanarak `cv2.getPerspectiveTransform` ve `cv2.warpPerspective` ile belge düzleştirilir.
-- Siyah-beyaz (`bw`) modda `cv2.adaptiveThreshold(..., cv2.ADAPTIVE_THRESH_GAUSSIAN_C, ...)` ile gölgeler temizlenir ve yazılar netleştirilir.
+### 4. Perspective Warping & Binarization
+- The 4 corners are ordered into `[TL, TR, BR, BL]` using `x+y` (TL/BR) and `y-x` (TR/BL).
+- Target `maxWidth` and `maxHeight` are computed from Euclidean edge lengths, followed by `cv2.getPerspectiveTransform` and `cv2.warpPerspective`.
+- In `bw` (or `both`) mode, `cv2.adaptiveThreshold(..., cv2.ADAPTIVE_THRESH_GAUSSIAN_C, ...)` removes shadows and sharpens text.
 
 ---
 
-## Kurulum
+## Installation
 
-Python 3.10+ önerilir. Gerekli paketleri kurun:
+Python 3.10+ is recommended. Install the required dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-> **Windows Notu:** PowerShell'de `python` komutu Windows Store kısayoluna düşüyorsa tüm komutlarda `python` yerine `py` başlatıcısını kullanabilirsiniz (`py -m pip install -r requirements.txt`).
+> **Windows Note:** If `python` redirects to the Microsoft Store alias in PowerShell, use the `py` launcher instead (`py -m pip install -r requirements.txt`).
 
 ---
 
-## Kullanım
+## Usage
 
-### Tek Bir Fotoğrafı Tarama
+### Scan a Single Image
 ```bash
-py main.py --input samples/real_yirtik_kilavuz.png --output output --mode both --debug
+python main.py --input samples/real_yirtik_kilavuz.png --output output --mode both --debug
 ```
 
-### Bir Klasördeki Tüm Fotoğrafları Toplu Tarama
+### Batch Scan a Directory
 ```bash
-py main.py --input samples --output output --mode both
+python main.py --input samples --output output --mode both
 ```
 
-### Sadece Siyah-Beyaz Çıktı ve Bilateral Filtre ile Tarama
+### Black-and-White Only with Bilateral Filtering
 ```bash
-py main.py -i samples/real_burusuk_fis.png -o output -m bw --bilateral
+python main.py -i samples/real_burusuk_fis.png -o output -m bw --bilateral
 ```
 
-### CLI Parametreleri
+### CLI Options
 
-| Parametre | Kısa | Varsayılan | Açıklama |
+| Option | Short | Default | Description |
 |---|---|---|---|
-| `--input` | `-i` | *(zorunlu)* | Tek bir görsel dosyasının veya görselleri içeren klasörün yolu |
-| `--output` | `-o` | `output` | Çıktıların kaydedileceği klasör |
-| `--mode` | `-m` | `both` | Çıktı modu: `color` (renkli), `bw` (siyah-beyaz) veya `both` (ikisi de) |
-| `--bilateral` | — | `False` | Ön işlemede `GaussianBlur` yerine kenar koruyucu `bilateralFilter` kullanır |
-| `--debug` | — | `False` | Ara görüntüleri `<output>/debug/` altına kaydeder |
-| `--target-height` | — | `500` | Kontur tespiti için ölçekleme hedef yüksekliği (piksel) |
+| `--input` | `-i` | *(required)* | Path to a single input image file or a directory of images |
+| `--output` | `-o` | `output` | Output directory for scanned images |
+| `--mode` | `-m` | `both` | Output mode: `color`, `bw`, or `both` |
+| `--bilateral` | — | `False` | Use `bilateralFilter` instead of `GaussianBlur` during preprocessing |
+| `--debug` | — | `False` | Save intermediate debug images under `<output>/debug/` |
+| `--target-height` | — | `500` | Target height in pixels for contour detection scaling |
 
-Desteklenen girdi uzantıları: `.jpg`, `.jpeg`, `.png`, `.bmp`, `.tif`, `.tiff`, `.webp`.
+Supported input formats: `.jpg`, `.jpeg`, `.png`, `.bmp`, `.tif`, `.tiff`, `.webp`.
 
-### Çıktı Dosyası İsimlendirme
-Girdi dosyası `belge.jpg` ise:
-- Renkli çıktı: `output/belge_scanned_color.png`
-- Siyah-beyaz çıktı: `output/belge_scanned_bw.png`
-- Debug çıktıları (`--debug` verildiğinde):
-  - `output/debug/belge_01_gray.png`
-  - `output/debug/belge_02_edges.png`
-  - `output/debug/belge_03_corners.png`
+### Output Naming Convention
+For an input file named `document.jpg`:
+- Color output: `output/document_scanned_color.png`
+- Black-and-white output: `output/document_scanned_bw.png`
+- Debug outputs (when `--debug` is enabled):
+  - `output/debug/document_01_gray.png`
+  - `output/debug/document_02_edges.png`
+  - `output/debug/document_03_corners.png`
 
 ---
 
-## Örnek Sonuçlar
+## Sample Results
 
-Repo içindeki gerçek kamera çekimlerinden elde edilen örnek çıktılar:
+Real-world camera examples included in this repository:
 
-| Orijinal Fotoğraf | Düzleştirilmiş Renkli | Taranmış Siyah-Beyaz |
+| Original Photo | Perspective-Corrected Color | Scanned Black & White |
 |---|---|---|
-| ![Yırtık kılavuz](samples/real_yirtik_kilavuz.png) | ![Yırtık kılavuz renkli](output/real_yirtik_kilavuz_scanned_color.png) | ![Yırtık kılavuz S/B](output/real_yirtik_kilavuz_scanned_bw.png) |
-| ![Ahşap masa dergi](samples/real_ahsap_dergi.png) | ![Ahşap masa dergi renkli](output/real_ahsap_dergi_scanned_color.png) | ![Ahşap masa dergi S/B](output/real_ahsap_dergi_scanned_bw.png) |
-| ![Buruşuk fiş](samples/real_burusuk_fis.png) | ![Buruşuk fiş renkli](output/real_burusuk_fis_scanned_color.png) | ![Buruşuk fiş S/B](output/real_burusuk_fis_scanned_bw.png) |
+| ![Torn manual](samples/real_yirtik_kilavuz.png) | ![Torn manual color](output/real_yirtik_kilavuz_scanned_color.png) | ![Torn manual bw](output/real_yirtik_kilavuz_scanned_bw.png) |
+| ![Magazine on wood](samples/real_ahsap_dergi.png) | ![Magazine color](output/real_ahsap_dergi_scanned_color.png) | ![Magazine bw](output/real_ahsap_dergi_scanned_bw.png) |
+| ![Crumpled receipt](samples/real_burusuk_fis.png) | ![Crumpled receipt color](output/real_burusuk_fis_scanned_color.png) | ![Crumpled receipt bw](output/real_burusuk_fis_scanned_bw.png) |
 
 ---
 
-## Testler ve Tip Kontrolü
+## Testing & Type Checking
 
-Otomatik test paketini (sentetik perspektifli, gölgeli, düşük kontrastlı, ahşap zeminli/altı kesik belgeler, negatif testler, Türkçe yol ve CLI testleri) çalıştırmak için:
+Run the automated test suite (covers synthetic angled/shadowed/low-contrast documents, wooden-desk cutoff exam papers, quality scoring rules, negative cases, Unicode paths, and CLI behavior):
 
 ```bash
-py -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 ```
 
-Statik tip kontrolü için (`mypy` kuruluysa):
+Run static type checking (if `mypy` is installed):
 
 ```bash
-py -m mypy scanner.py main.py tests
+python -m mypy scanner.py main.py tests
 ```
