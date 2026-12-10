@@ -145,3 +145,9 @@ Run static type checking (if `mypy` is installed):
 ```bash
 python -m mypy scanner.py main.py tests
 ```
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
