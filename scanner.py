@@ -27,6 +27,16 @@ class ImageWriteError(ScannerError):
 class DocumentNotFoundError(ScannerError):
     """Raised when no valid 4-corner document contour can be detected."""
 
+    def __init__(
+        self,
+        message: str,
+        debug_images: dict[str, np.ndarray] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.debug_images: dict[str, np.ndarray] = (
+            dict(debug_images) if debug_images is not None else {}
+        )
+
 
 @dataclass(frozen=True)
 class ScanResult:
@@ -214,6 +224,161 @@ def find_document_corners(
     )
 
 
+def _score_quadrilateral(
+    pts: np.ndarray,
+    image_shape: tuple[int, int],
+    min_area_ratio: float = 0.10,
+    max_area_ratio: float = 0.92,
+) -> float:
+    """Compute a geometric quality score for a candidate 4-corner document polygon."""
+    height, width = image_shape
+    total_area = float(height * width)
+    if total_area <= 0.0:
+        return -1.0
+
+    rect = order_points(pts)
+    tl, tr, br, bl = rect
+
+    w_top = float(np.linalg.norm(tr - tl))
+    w_bot = float(np.linalg.norm(br - bl))
+    h_right = float(np.linalg.norm(tr - br))
+    h_left = float(np.linalg.norm(tl - bl))
+    if min(w_top, w_bot, h_left, h_right) < 20.0:
+        return -1.0
+
+    area = float(cv2.contourArea(rect.reshape(4, 1, 2)))
+    area_ratio = area / total_area
+    if area_ratio < min_area_ratio or area_ratio > max_area_ratio:
+        return -1.0
+
+    cos_values: list[float] = []
+    for idx in range(4):
+        prev_pt = rect[(idx - 1) % 4]
+        curr_pt = rect[idx]
+        next_pt = rect[(idx + 1) % 4]
+        v1 = prev_pt - curr_pt
+        v2 = next_pt - curr_pt
+        norm1 = float(np.linalg.norm(v1))
+        norm2 = float(np.linalg.norm(v2))
+        if norm1 == 0.0 or norm2 == 0.0:
+            return -1.0
+        cos_theta = abs(float(np.dot(v1, v2)) / (norm1 * norm2))
+        if cos_theta > 0.65:
+            return -1.0
+        cos_values.append(cos_theta)
+
+    angle_score = 1.0 - (sum(cos_values) / 4.0)
+    w_sym = min(w_top, w_bot) / max(w_top, w_bot)
+    h_sym = min(h_left, h_right) / max(h_left, h_right)
+
+    border_touches = 0
+    for x_coord, y_coord in rect:
+        if (
+            x_coord <= 3.0
+            or x_coord >= float(width - 4)
+            or y_coord <= 3.0
+            or y_coord >= float(height - 4)
+        ):
+            border_touches += 1
+    border_penalty = 0.20 * border_touches
+
+    return (
+        0.40 * angle_score
+        + 0.25 * w_sym
+        + 0.25 * h_sym
+        + 0.10 * min(area_ratio / 0.35, 1.0)
+        - border_penalty
+    )
+
+
+def _best_quad_from_edges(
+    edge_map: np.ndarray,
+    min_area_ratio: float = 0.10,
+    max_candidates: int = 8,
+) -> tuple[np.ndarray, float] | None:
+    """Find the highest-scoring convex quadrilateral in an edge map."""
+    height, width = edge_map.shape[:2]
+    min_area = float(height * width) * min_area_ratio
+
+    contours, _ = cv2.findContours(edge_map, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    sorted_contours = sorted(contours, key=cv2.contourArea, reverse=True)[:max_candidates]
+
+    best_quad: np.ndarray | None = None
+    best_score = 0.0
+
+    for contour in sorted_contours:
+        hull = cv2.convexHull(contour)
+        for candidate in (contour, hull):
+            if cv2.contourArea(candidate) < min_area:
+                continue
+            perimeter = cv2.arcLength(candidate, True)
+            for eps in (0.02, 0.03, 0.04, 0.05):
+                approx = cv2.approxPolyDP(candidate, eps * perimeter, True)
+                if len(approx) == 4 and cv2.isContourConvex(approx):
+                    quad = approx.reshape(4, 2).astype(np.float32)
+                    score = _score_quadrilateral(
+                        quad,
+                        (height, width),
+                        min_area_ratio=min_area_ratio,
+                    )
+                    if score > best_score:
+                        best_score = score
+                        best_quad = quad
+
+    if best_quad is None:
+        return None
+    return best_quad, best_score
+
+
+def _find_document_corners_fallback(
+    gray: np.ndarray,
+    primary_edges: np.ndarray,
+    use_bilateral: bool = False,
+    min_area_ratio: float = 0.10,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Multi-stage fallback corner detector for low-contrast or wrinkled documents."""
+    # Stage F1: Relaxed polygon approximation and convex hull on primary edge map
+    f1_match = _best_quad_from_edges(primary_edges, min_area_ratio=min_area_ratio)
+    if f1_match is not None:
+        return f1_match[0], primary_edges
+
+    # Stage F2: Local contrast enhancement (CLAHE) + multi-threshold Canny + MORPH_CLOSE
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    clahe_gray = clahe.apply(gray)
+
+    best_quad: np.ndarray | None = None
+    best_edges: np.ndarray | None = None
+    best_score = 0.0
+
+    for source in (gray, clahe_gray):
+        blurred_variants: list[np.ndarray]
+        if use_bilateral:
+            blurred_variants = [
+                cv2.bilateralFilter(source, d=7, sigmaColor=30, sigmaSpace=30),
+                cv2.GaussianBlur(source, (5, 5), 0),
+            ]
+        else:
+            blurred_variants = [cv2.GaussianBlur(source, (5, 5), 0)]
+
+        for blurred in blurred_variants:
+            for canny_low, canny_high in ((35, 105), (28, 84), (20, 60), (15, 45)):
+                edges = cv2.Canny(blurred, canny_low, canny_high)
+                for kernel_size in (7, 9):
+                    kernel = cv2.getStructuringElement(
+                        cv2.MORPH_RECT, (kernel_size, kernel_size)
+                    )
+                    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
+                    match = _best_quad_from_edges(closed, min_area_ratio=min_area_ratio)
+                    if match is not None and match[1] > best_score:
+                        best_quad, best_score = match
+                        best_edges = closed
+
+    if best_quad is not None and best_edges is not None:
+        return best_quad, best_edges
+
+    return None
+
+
 def order_points(pts: np.ndarray) -> np.ndarray:
     """Order 4 corner coordinates consistently as [TL, TR, BR, BL].
 
@@ -370,7 +535,19 @@ def scan_document(
 
     resized, ratio = resize_for_detection(image, target_height=target_height)
     gray, edges = preprocess_edges(resized, use_bilateral=use_bilateral)
-    raw_corners = find_document_corners(edges)
+    winning_edges = edges
+
+    try:
+        raw_corners = find_document_corners(edges)
+    except DocumentNotFoundError as exc:
+        fallback = _find_document_corners_fallback(
+            gray, edges, use_bilateral=use_bilateral
+        )
+        if fallback is None:
+            debug_payload = {"gray": gray, "edges": edges} if debug else None
+            raise DocumentNotFoundError(str(exc), debug_images=debug_payload) from exc
+        raw_corners, winning_edges = fallback
+
     ordered_small = order_points(raw_corners)
 
     corners_original = (ordered_small * ratio).astype(np.float32)
@@ -381,7 +558,7 @@ def scan_document(
     if debug:
         debug_images = {
             "gray": gray,
-            "edges": edges,
+            "edges": winning_edges,
             "corners": draw_debug_corners(resized, ordered_small),
         }
 
@@ -418,16 +595,25 @@ def scan_file(
     src_path = Path(input_path)
     out_path = Path(output_dir)
 
-    image = read_image(src_path)
-    result = scan_document(
-        image,
-        mode=mode,
-        use_bilateral=use_bilateral,
-        target_height=target_height,
-        debug=debug,
-    )
-
     stem = src_path.stem
+    image = read_image(src_path)
+    try:
+        result = scan_document(
+            image,
+            mode=mode,
+            use_bilateral=use_bilateral,
+            target_height=target_height,
+            debug=debug,
+        )
+    except DocumentNotFoundError as exc:
+        if debug and exc.debug_images:
+            debug_dir = out_path / "debug"
+            if "gray" in exc.debug_images:
+                save_image(debug_dir / f"{stem}_01_gray.png", exc.debug_images["gray"])
+            if "edges" in exc.debug_images:
+                save_image(debug_dir / f"{stem}_02_edges.png", exc.debug_images["edges"])
+        raise
+
     saved_paths: dict[str, Path] = {}
 
     if mode in ("color", "both"):
