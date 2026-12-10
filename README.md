@@ -17,12 +17,22 @@ A clean, modular command-line document scanner built with Python and OpenCV. It 
 
 ```text
 document_scanner/
-├── scanner.py         # Core image processing pipeline, 3 strategies, quality scoring, Unicode-safe I/O
-├── main.py            # argparse-based CLI entry point (single file & batch directory scanning)
-├── requirements.txt   # Dependencies (opencv-python, numpy)
-├── samples/           # Real-world sample input photos
-├── output/            # Scanned outputs and --debug intermediate images
-└── tests/             # Synthetic document generators, unit tests, and end-to-end CLI tests (27 tests)
+├── scanner/                 # Modular document scanning package (SRP, acyclic DAG)
+│   ├── __init__.py          # Public API facade (__all__) and compatibility re-exports
+│   ├── exceptions.py        # ScannerError, ImageReadError, ImageWriteError, DocumentNotFoundError
+│   ├── models.py            # OutputMode, StrategyName, QuadCandidate, ScanResult
+│   ├── io.py                # Unicode-safe read_image & save_image (np.fromfile / imencode)
+│   ├── geometry.py          # Aspect-preserving resize, corner ordering, four-point perspective warp
+│   ├── preprocess.py        # Edge preprocessing & single-map contour corner detection
+│   ├── scoring.py           # Geometric quadrilateral quality scoring (area, angles, borders)
+│   ├── strategies.py        # 3 detection strategies (Canny, HSV saturation, adaptive fallback)
+│   ├── postprocess.py       # Shadow-resistant adaptive binarization & debug overlays
+│   └── pipeline.py          # High-level scan_document & scan_file orchestration
+├── main.py                  # argparse-based CLI entry point (single file & batch directory scanning)
+├── requirements.txt         # Dependencies (opencv-python, numpy)
+├── samples/                 # Real-world sample input photos
+├── output/                  # Scanned outputs and --debug intermediate images
+└── tests/                   # Synthetic document generators, unit tests, and end-to-end CLI tests (27 tests)
 ```
 
 ---
@@ -143,7 +153,7 @@ python -m unittest discover -s tests -v
 Run static type checking (if `mypy` is installed):
 
 ```bash
-python -m mypy scanner.py main.py tests
+python -m mypy scanner main.py tests
 ```
 
 ---
