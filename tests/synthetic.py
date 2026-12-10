@@ -119,3 +119,91 @@ def create_small_quad_image(width: int = 800, height: int = 1000) -> np.ndarray:
     pts = np.array([[340, 440], [460, 445], [455, 560], [335, 555]], dtype=np.int32)
     cv2.fillConvexPoly(img, pts, (245, 245, 245))
     return img
+
+
+def create_low_contrast_wavy_document(
+    canvas_width: int = 800,
+    canvas_height: int = 1000,
+    doc_width: int = 440,
+    doc_height: int = 680,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generate a light-gray background with a low-contrast, slightly wavy white receipt."""
+    # Off-white receipt paper with text
+    doc = np.full((doc_height, doc_width, 3), 218, dtype=np.uint8)
+    cv2.putText(
+        doc,
+        "POS RECEIPT TEST",
+        (45, 75),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.9,
+        (35, 35, 35),
+        2,
+        cv2.LINE_AA,
+    )
+    for idx in range(7):
+        y = 140 + idx * 70
+        cv2.putText(
+            doc,
+            f"ITEM {idx + 1} ........ 12.50 TL",
+            (40, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (40, 40, 40),
+            2,
+            cv2.LINE_AA,
+        )
+
+    # Light-gray table background (low contrast against 218-level paper)
+    rng = np.random.default_rng(7)
+    background = np.full((canvas_height, canvas_width, 3), 192, dtype=np.uint8)
+    noise = rng.integers(-4, 5, size=(canvas_height, canvas_width, 1), dtype=np.int16)
+    background = np.clip(background.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+
+    sx = canvas_width / 800.0
+    sy = canvas_height / 1000.0
+    ground_truth_corners = np.array(
+        [
+            [185.0 * sx, 165.0 * sy],
+            [620.0 * sx, 150.0 * sy],
+            [635.0 * sx, 845.0 * sy],
+            [190.0 * sx, 835.0 * sy],
+        ],
+        dtype=np.float32,
+    )
+
+    src_corners = np.array(
+        [
+            [0.0, 0.0],
+            [float(doc_width - 1), 0.0],
+            [float(doc_width - 1), float(doc_height - 1)],
+            [0.0, float(doc_height - 1)],
+        ],
+        dtype=np.float32,
+    )
+    matrix = cv2.getPerspectiveTransform(src_corners, ground_truth_corners)
+    warped_doc = cv2.warpPerspective(doc, matrix, (canvas_width, canvas_height))
+
+    # Build a slightly wavy polygon mask (curved top edge & gentle side wave)
+    mask = np.zeros((canvas_height, canvas_width), dtype=np.uint8)
+    tl, tr, br, bl = ground_truth_corners
+    top_pts = []
+    for t in np.linspace(0.0, 1.0, 25):
+        pt = (1.0 - t) * tl + t * tr
+        pt[1] -= 8.0 * np.sin(np.pi * t)
+        top_pts.append(pt)
+    right_pts = []
+    for t in np.linspace(0.0, 1.0, 25):
+        pt = (1.0 - t) * tr + t * br
+        pt[0] += 4.0 * np.sin(2.0 * np.pi * t)
+        right_pts.append(pt)
+    poly = np.vstack([top_pts, right_pts, [br, bl]]).astype(np.int32)
+    cv2.fillPoly(mask, [poly], 255)
+
+    # Subtle contact shadow along the document border
+    dilated = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    border_ring = (dilated > 0) & (mask == 0)
+    scene = background.copy()
+    scene[border_ring] = np.clip(scene[border_ring].astype(np.int16) - 18, 0, 255).astype(np.uint8)
+    scene = np.where(mask[:, :, None] > 0, warped_doc, scene)
+
+    return scene, ground_truth_corners

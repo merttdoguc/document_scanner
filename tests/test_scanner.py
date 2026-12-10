@@ -12,6 +12,7 @@ import numpy as np
 import scanner
 from tests.synthetic import (
     create_blank_dark_image,
+    create_low_contrast_wavy_document,
     create_small_quad_image,
     create_synthetic_document,
 )
@@ -190,6 +191,47 @@ class TestDocumentDetectionAndPipeline(unittest.TestCase):
             self.assertTrue(outputs)
             for saved in outputs.values():
                 self.assertTrue(saved.is_file(), f"Missing output file: {saved}")
+
+    def test_low_contrast_wavy_document_succeeds_via_fallback(self) -> None:
+        image, gt_corners = create_low_contrast_wavy_document()
+        result = scanner.scan_document(image, mode="both", debug=True)
+
+        distances = np.linalg.norm(result.corners_original - gt_corners, axis=1)
+        max_err = float(np.max(distances))
+        self.assertLess(
+            max_err,
+            15.0,
+            f"Low-contrast corner error {max_err:.2f} px exceeds 15 px: {distances}",
+        )
+        self.assertEqual(set(result.debug_images.keys()), {"gray", "edges", "corners"})
+        self.assertIsNotNone(result.warped_bw)
+
+    def test_scan_file_failure_saves_debug_gray_and_edges_only(self) -> None:
+        blank = create_blank_dark_image()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            input_path = tmp_path / "bos_belge.png"
+            out_dir = tmp_path / "out_debug"
+            scanner.save_image(input_path, blank)
+
+            with self.assertRaises(scanner.DocumentNotFoundError):
+                scanner.scan_file(input_path=input_path, output_dir=out_dir, debug=True)
+
+            self.assertTrue((out_dir / "debug" / "bos_belge_01_gray.png").is_file())
+            self.assertTrue((out_dir / "debug" / "bos_belge_02_edges.png").is_file())
+            self.assertFalse((out_dir / "debug" / "bos_belge_03_corners.png").exists())
+
+    def test_real_receipt_sample_if_present(self) -> None:
+        sample_path = Path(__file__).resolve().parent.parent / "samples" / "fatura_photo.jpeg"
+        if not sample_path.is_file():
+            self.skipTest("Personal sample samples/fatura_photo.jpeg is not present")
+
+        image = scanner.read_image(sample_path)
+        result = scanner.scan_document(image, mode="both", debug=True)
+        self.assertEqual(result.corners_original.shape, (4, 2))
+        self.assertIsNotNone(result.warped_bw)
+        self.assertGreater(result.warped_color.shape[0], 100)
+        self.assertGreater(result.warped_color.shape[1], 100)
 
 
 if __name__ == "__main__":

@@ -137,6 +137,20 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(proc_empty.returncode, 1)
             self.assertTrue(proc_empty.stderr.strip())
 
+    def test_blank_image_with_debug_saves_gray_and_edges_and_returns_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            blank = tmp_path / "empty_scene.png"
+            out_dir = tmp_path / "debug_out"
+            scanner.save_image(blank, create_blank_dark_image())
+
+            proc = _run_cli("-i", str(blank), "-o", str(out_dir), "--debug")
+            self.assertEqual(proc.returncode, 1)
+            self.assertTrue(proc.stderr.strip())
+            self.assertTrue((out_dir / "debug" / "empty_scene_01_gray.png").is_file())
+            self.assertTrue((out_dir / "debug" / "empty_scene_02_edges.png").is_file())
+            self.assertFalse((out_dir / "debug" / "empty_scene_03_corners.png").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
